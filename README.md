@@ -23,7 +23,7 @@ FFmpeg, que pode não reconhecer alguns formatos de origem menos comuns.
    e escolha o pacote Windows da versão desejada.
 2. Extraia **todo o conteúdo** do arquivo compactado para uma pasta em que você possa
    gravar arquivos. Não execute o programa de dentro do ZIP.
-3. Abra `DLPDownloader.exe` e aguarde a verificação das ferramentas.
+3. Abra `DLPDownloader.exe`.
 
 Não é necessário instalar Python, Qt ou as ferramentas de mídia separadamente.
 Para mover o aplicativo, mova a pasta extraída inteira, incluindo `vendor` e os
@@ -56,12 +56,17 @@ login nem importação de cookies para conteúdo que exija autenticação.
 
 ## Como usar
 
-1. Abra o aplicativo e aguarde a verificação das ferramentas.
+1. Abra o aplicativo. As ferramentas são verificadas em segundo plano.
 2. Cole um link HTTP ou HTTPS.
 3. Escolha o formato e, quando disponível, o bitrate.
 4. Use **Escolher pasta** para alterar o destino.
 5. Clique em **Baixar** e acompanhe a janela de progresso até a mensagem de conclusão e o caminho final.
 6. Para interromper, use **Cancelar**.
+
+Se você clicar em **Baixar** durante a verificação, a janela de progresso mostra
+“Verificando ferramentas portáteis…” antes de “Preparando download…”. O pedido
+começa automaticamente após a aprovação. Cancelar durante a espera descarta
+apenas o pedido e mantém a verificação em andamento.
 
 A pasta é salva imediatamente após uma seleção válida. Cancelar o seletor preserva
 o valor anterior. Se a pasta salva estiver indisponível, escolha outra: não há mudança

@@ -37,6 +37,9 @@ clara, acessíveis também a colaboradores iniciantes.
 
 - Uma operação por vez, sem playlists. MP4/MKV usam seleção dinâmica de faixas.
   Preserve áudio original, MP3, M4A/AAC, Opus, FLAC e WAV e os bitrates aplicáveis.
+- Em VERIFICANDO, libere os controles após carregar as preferências. Mantenha no
+  máximo um pedido pendente na mesma janela de progresso. Cancelar a espera
+  preserva a verificação. Só entre em PRONTO após validar as ferramentas.
 - O progresso vem dos eventos por faixa. Total desconhecido ou processamento usam
   indicação indeterminada. Preserve a área de clique, as animações, o foco e o
   redimensionamento quando alterar controles em `ui/controles_animados.py`.

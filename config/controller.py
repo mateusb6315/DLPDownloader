@@ -4,7 +4,7 @@ import logging
 import threading
 from pathlib import Path
 
-from PyQt6.QtCore import QObject, Qt, QThread, pyqtSlot
+from PyQt6.QtCore import QObject, Qt, QThread, pyqtSignal, pyqtSlot
 
 from config.presentation import formatar_detalhes
 from config.update_tasks import ConsultaAtualizacoes
@@ -18,6 +18,8 @@ LOGGER = logging.getLogger(__name__)
 
 class ControladorDownload(QObject):
     """Recebe serviços por injeção; mudanças de estado passam por _transicionar."""
+
+    preferencias_carregadas = pyqtSignal(object, str)
 
     def __init__(
         self,
@@ -50,7 +52,8 @@ class ControladorDownload(QObject):
         self._confirmando_fechamento = False
         self._substituicao_pendente = None
         self._terminal = None
-        self._tipo_tarefa = "ambiente"
+        self._pendente = None
+        self.preferencias_carregadas.connect(self._aplicar_preferencias)
         self._atualizacoes = None
         if consultar_atualizacao is not None:
             self._atualizacoes = ConsultaAtualizacoes(
@@ -68,7 +71,7 @@ class ControladorDownload(QObject):
 
     def inicializar(self) -> None:
         """Abre a GUI antes da verificação e leitura de preferências."""
-        if self._fechar:
+        if self._fechar or self.thread is not None or self.estado != Estado.VERIFICANDO:
             return
         self._transicionar(Estado.VERIFICANDO)
         self._executar_tarefa(self._carregar_ambiente)
@@ -76,12 +79,16 @@ class ControladorDownload(QObject):
             self._atualizacoes.iniciar()
 
     def _carregar_ambiente(self, cancelar, _progresso):
-        preferencias = self.carregar_preferencias()
-        try:
-            ferramentas = self.verificar(cancelar)
-            return preferencias, ferramentas, ""
-        except ErroAplicacao as erro:
-            return preferencias, None, str(erro)
+        self.preferencias_carregadas.emit(*self.carregar_preferencias())
+        return self.verificar(cancelar)
+
+    @pyqtSlot(object, str)
+    def _aplicar_preferencias(self, destino, aviso) -> None:
+        if self._fechar:
+            return
+        self.janela.definir_destino(str(destino))
+        self.janela.atualizar_status(aviso or TEXTOS["pronto"])
+        self.janela.definir_ocupada(False)
 
     def _executar_tarefa(self, tarefa) -> None:
         self.cancelamento = threading.Event()
@@ -104,7 +111,7 @@ class ControladorDownload(QObject):
     @pyqtSlot(str, str, object, str)
     def iniciar(self, url: str, perfil: str, bitrate: int | None, destino: str) -> None:
         """Ignora ações repetidas e valida antes de criar trabalho."""
-        if self._fechar or self.estado != Estado.PRONTO or self.thread is not None:
+        if self._fechar or self._pendente or self.estado not in (Estado.VERIFICANDO, Estado.PRONTO):
             return
         pedido = SolicitacaoDownload(url, perfil, bitrate, Path(destino))
         try:
@@ -112,9 +119,16 @@ class ControladorDownload(QObject):
         except ErroAplicacao as erro:
             self.janela.atualizar_status(str(erro))
             return
-        self._tipo_tarefa = "download"
-        self._transicionar(Estado.PREPARANDO)
+        if self.estado == Estado.VERIFICANDO:
+            self._pendente = pedido
+            self.janela.definir_ocupada(True)
+            self.janela.exibir_progresso(TEXTOS["verificando"])
+            return
         self.janela.exibir_progresso()
+        self._baixar(pedido)
+
+    def _baixar(self, pedido: SolicitacaoDownload) -> None:
+        self._transicionar(Estado.PREPARANDO)
         self._executar_tarefa(
             lambda cancelar, progresso: self.servico.baixar(
                 pedido, cancelar, progresso, self.trabalhador.confirmar_substituicao
@@ -124,7 +138,7 @@ class ControladorDownload(QObject):
     @pyqtSlot(str)
     def escolher_pasta(self, inicial: str) -> None:
         """Cancela sem erro; valida e salva a seleção imediatamente."""
-        if self._fechar or self.thread is not None:
+        if self._fechar or self._pendente or self.estado in ATIVOS:
             return
         escolha = self.janela.escolher_diretorio(inicial)
         if not escolha:
@@ -137,7 +151,7 @@ class ControladorDownload(QObject):
             self.janela.exibir_erro(str(erro))
             return
         self.janela.definir_destino(escolha)
-        if self.estado == Estado.PRONTO:
+        if self.estado in (Estado.VERIFICANDO, Estado.PRONTO):
             self.janela.atualizar_status(TEXTOS["pronto"])
 
     @pyqtSlot(object)
@@ -186,7 +200,8 @@ class ControladorDownload(QObject):
         self.thread.deleteLater()
         self.thread = None
         self.trabalhador = None
-        self.janela.finalizar_progresso()
+        if self.estado != Estado.VERIFICANDO:
+            self.janela.finalizar_progresso()
         if not self._confirmando_fechamento:
             self._apresentar_resultado()
 
@@ -195,7 +210,7 @@ class ControladorDownload(QObject):
             self._concluir_fechamento()
             return
         tipo, valor = self._terminal or ("erro", "O trabalho terminou sem resultado.")
-        if self._tipo_tarefa == "ambiente":
+        if self.estado == Estado.VERIFICANDO:
             self._finalizar_ambiente(tipo, valor)
             return
         if tipo == "resultado":
@@ -216,21 +231,19 @@ class ControladorDownload(QObject):
         self._transicionar(Estado.PRONTO)
 
     def _finalizar_ambiente(self, tipo, valor) -> None:
-        if tipo == "resultado":
-            (destino, aviso), ferramentas, erro = valor
-            self.janela.definir_destino(str(destino))
-            if ferramentas is not None:
-                self.servico = self.criar_servico(ferramentas)
-                self._transicionar(Estado.PRONTO)
-                self.janela.atualizar_status(aviso or TEXTOS["pronto"])
-            else:
-                self._transicionar(Estado.INDISPONIVEL)
-                self.janela.atualizar_status(erro or TEXTOS["indisponivel"])
-                if self.reparo_disponivel is not None:
-                    self._oferecer_reparo()
-        else:
-            self._transicionar(Estado.INDISPONIVEL)
-            self.janela.atualizar_status(TEXTOS["indisponivel"])
+        pedido, self._pendente = self._pendente, None
+        if tipo == "resultado" and valor is not None:
+            self.servico = self.criar_servico(valor)
+            self._transicionar(Estado.PRONTO)
+            if pedido:
+                self.janela.atualizar_progresso(TEXTOS["progresso"], -1, "")
+                self._baixar(pedido)
+            return
+        self.janela.finalizar_progresso()
+        self._transicionar(Estado.INDISPONIVEL)
+        self.janela.atualizar_status(valor or TEXTOS["indisponivel"])
+        if self.reparo_disponivel is not None:
+            self._oferecer_reparo()
 
     def _oferecer_reparo(self) -> None:
         aceito = self.janela.perguntar_reparo()
@@ -256,6 +269,12 @@ class ControladorDownload(QObject):
     @pyqtSlot()
     def cancelar(self) -> None:
         """Event é observado pelo serviço mesmo com o loop Qt do trabalhador ocupado."""
+        if self._pendente:
+            self._pendente = None
+            self.janela.finalizar_progresso()
+            self.janela.atualizar_status(TEXTOS["cancelado"])
+            self.janela.definir_ocupada(False)
+            return
         if self.thread is not None and not self.cancelamento.is_set():
             self.cancelamento.set()
             self._transicionar(Estado.CANCELANDO)
@@ -273,11 +292,16 @@ class ControladorDownload(QObject):
             return
         self._confirmando_fechamento = True
         try:
-            aceito = self.estado == Estado.VERIFICANDO or self.janela.perguntar_fechamento()
+            aceito = (
+                self.estado == Estado.VERIFICANDO and not self._pendente
+            ) or self.janela.perguntar_fechamento()
         finally:
             self._confirmando_fechamento = False
         if aceito:
             self._fechar = True
+            if self._pendente:
+                self._pendente = None
+                self.janela.finalizar_progresso()
             self.cancelar()
             self._concluir_fechamento()
         if self._substituicao_pendente is not None:

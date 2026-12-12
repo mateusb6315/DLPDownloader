@@ -92,7 +92,7 @@ class JanelaPrincipal(QMainWindow):
         self.baixar = BotaoAnimado(TEXTOS["baixar"])
         self.baixar.setObjectName("principal")
         layout.addWidget(self.baixar)
-        self.status = QLabel(TEXTOS["verificando"])
+        self.status = QLabel(TEXTOS["pronto"])
         self.status.setObjectName("status")
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
@@ -206,9 +206,9 @@ class JanelaPrincipal(QMainWindow):
         caixa.exec()
         return caixa.clickedButton() == sim
 
-    def exibir_progresso(self) -> None:
+    def exibir_progresso(self, texto_inicial=TEXTOS["progresso"]) -> None:
         """Abre popup sem executar trabalho na thread da GUI."""
-        self.popup = DialogoProgresso(self)
+        self.popup = DialogoProgresso(self, texto_inicial)
         self.popup.cancelamento_solicitado.connect(self.cancelamento_solicitado.emit)
         self.popup.show()
 

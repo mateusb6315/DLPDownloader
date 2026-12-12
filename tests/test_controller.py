@@ -13,7 +13,7 @@ from config.paths import caminho_icone
 from config.preferences import Preferencias
 from services._infra.arquivos import validar_destino
 from services._models.download import Estado
-from services._models.erros import Cancelado, ErroDownload
+from services._models.erros import Cancelado, ErroDependencia, ErroDownload
 from services._models.progresso import EventoProgresso
 from tests.apoio_vendor import criar_vendor
 from ui.window import JanelaPrincipal
@@ -59,7 +59,7 @@ def test_falha_de_integridade_oferece_reparo(
 
 @pytest.fixture
 def preparar(qtbot, tmp_path):
-    def montar(baixar):
+    def montar(baixar, verificar=lambda cancelar: object()):
         janela = JanelaPrincipal(caminho_icone(), (("mp4", "Vídeo MP4", (), ""),))
         qtbot.addWidget(janela)
         preferencias = Preferencias(tmp_path / "dados/config.json", tmp_path)
@@ -68,7 +68,7 @@ def preparar(qtbot, tmp_path):
             carregar_preferencias=preferencias.carregar,
             salvar_preferencias=preferencias.salvar,
             validar_destino=validar_destino,
-            verificar=lambda cancelar: object(),
+            verificar=verificar,
             criar_servico=lambda ferramentas: SimpleNamespace(baixar=baixar),
         )
         janela.show()
@@ -186,3 +186,84 @@ def test_inicio_duplicado_e_cancelamento_preservam_interface_e_limpam_parcial(
     assert [pedido.url for pedido in pedidos] == ["https://example.com/video"]
     assert not list(tmp_path.iterdir())
     assert janela.popup is None and not sucessos and not erros
+
+
+@pytest.mark.parametrize("acao", ["baixar", "cancelar", "falhar", "fechar", "continuar"])
+def test_pedido_durante_verificacao(preparar, qtbot, tmp_path, acao):
+    liberar = threading.Event()
+    verificacoes, pedidos = [], []
+
+    def verificar(cancelar):
+        verificacoes.append(cancelar)
+        assert liberar.wait(5)
+        if acao == "falhar":
+            raise ErroDependencia("Integridade inválida")
+        return object()
+
+    def baixar(pedido, *_):
+        pedidos.append(pedido)
+        raise Cancelado()
+
+    janela, controlador = preparar(baixar, verificar)
+    try:
+        qtbot.waitUntil(lambda: bool(verificacoes))
+        assert janela.popup is None and janela.url.isEnabled()
+        destino = tmp_path / "outra"
+        destino.mkdir()
+        janela.escolher_diretorio = lambda _: str(destino)
+        janela.escolher.click()
+        janela.baixar.click()
+        popup = janela.popup
+        etapas = []
+        popup.finished.connect(lambda _: etapas.append(popup.etapa.text()))
+        assert popup.etapa.text() == "Verificando ferramentas portáteis…"
+        assert popup.barra.maximum() == 0 and not janela.baixar.isEnabled()
+        janela.download_solicitado.emit("https://example.com/outro", "mp4", None, str(tmp_path))
+        assert not pedidos and janela.popup is popup
+        if acao == "cancelar":
+            popup.cancelar.click()
+            assert janela.popup is None and janela.baixar.isEnabled()
+        elif acao in ("fechar", "continuar"):
+
+            def confirmar():
+                liberar.set()
+                qtbot.waitUntil(lambda: controlador.thread is None)
+                assert not pedidos
+                return acao == "fechar"
+
+            janela.perguntar_fechamento = confirmar
+            janela.close()
+    finally:
+        liberar.set()
+        qtbot.waitUntil(lambda: controlador.thread is None)
+    assert len(verificacoes) == 1 and not verificacoes[0].is_set()
+    assert janela.popup is None and Path(janela.destino.text()) == destino
+    qtbot.waitUntil(lambda: janela.isVisible() == (acao != "fechar"))
+    if acao in ("baixar", "continuar"):
+        assert etapas == ["Preparando download…"]
+        assert [(p.url, p.destino) for p in pedidos] == [("https://example.com/video", destino)]
+    else:
+        assert not pedidos
+    if acao == "falhar":
+        assert not janela.baixar.isEnabled() and janela.status.text() == "Integridade inválida"
+
+
+def test_fechar_cancela_verificacao_apos_descartar_pedido(preparar, qtbot):
+    iniciou = threading.Event()
+    encerrou = threading.Event()
+
+    def verificar(cancelar):
+        iniciou.set()
+        if cancelar.wait(5):
+            encerrou.set()
+        raise Cancelado()
+
+    janela, controlador = preparar(None, verificar)
+    qtbot.waitUntil(iniciou.is_set)
+    janela.baixar.click()
+    janela.popup.cancelar.click()
+    janela.baixar.click()
+    janela.perguntar_fechamento = lambda: True
+    janela.close()
+    qtbot.waitUntil(lambda: not janela.isVisible())
+    assert encerrou.is_set() and controlador.thread is None and janela.popup is None
